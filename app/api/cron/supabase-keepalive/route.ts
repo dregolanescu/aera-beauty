@@ -15,8 +15,9 @@ import { getSupabase } from '@/lib/supabase'
  *   1. scrie (upsert) rândul propriu în `public.keepalive` (id = 2, source = vercel-cron);
  *   2. citește toate rândurile din `keepalive`;
  *   3. verifică rândul scris de GitHub Actions (id = 1): dacă n-a mai fost actualizat de
- *      peste 24h (de ex. GitHub a dezactivat workflow-ul după 60 de zile fără commit-uri),
- *      trimite o eroare în Sentry, cel mult o dată pe zi.
+ *      peste 72h (de ex. GitHub a dezactivat workflow-ul după 60 de zile fără commit-uri),
+ *      trimite o eroare în Sentry, cel mult o dată pe zi. Pragul e definit doar aici
+ *      (GITHUB_STALE_AFTER_HOURS); comentariul din workflow care pomenește 24h e mai vechi.
  * Simetric, workflow-ul din GitHub verifică rândul ăsta și devine roșu dacă rândul Vercel
  * lipsește sau e mai vechi de 3h.
  *
@@ -37,8 +38,17 @@ export const maxDuration = 30
 
 const VERCEL_ROW_ID = 2
 const GITHUB_ROW_ID = 1
-/** Workflow-ul din GitHub rulează la 3 ore, dar GitHub poate întârzia programările cu ore. */
-const GITHUB_STALE_AFTER_HOURS = 24
+/**
+ * Workflow-ul din GitHub e programat la 3 ore, dar GitHub tratează programările ca
+ * „best effort": le întârzie sau le sare când are trafic mare. Măsurat între 27 oct și
+ * 4 dec 2026: în medie ~3 rulări pe zi din cele 8 programate, iar din decembrie una pe
+ * zi, cu goluri de până la 25,7h. Pragul vechi de 24h a dat alarmă falsă pe 4 dec 2026
+ * (AERA-BEAUTY-9), deși toate rulările erau verzi. La 72h, alarma vine doar dacă GitHub
+ * tace trei zile la rând, adică practic doar dacă workflow-ul e oprit de tot. Până atunci
+ * baza de date e ținută trează de cron-ul de aici, care scrie din oră în oră.
+ * Trebuie să rămână multiplu de 24 (vezi shouldAlertGithubStale).
+ */
+const GITHUB_STALE_AFTER_HOURS = 72
 const DB_TIMEOUT_MS = 10_000
 
 type KeepaliveRow = { id: number; last_ping: string; source: string | null }
@@ -46,7 +56,7 @@ type DbError = { message?: string; code?: string }
 
 /**
  * Alerta „GitHub tace" se trimite cel mult o dată pe zi, ca să nu consume cota Sentry:
- * la rularea în care vârsta rândului trece de 24h, apoi la 48h, 72h etc. (cron-ul rulează
+ * la rularea în care vârsta rândului trece de 72h, apoi la 96h, 120h etc. (cron-ul rulează
  * din oră în oră). Dacă rândul lipsește cu totul, la rularea de la 08:xx UTC.
  */
 function shouldAlertGithubStale(ageHours: number | null, now: Date): boolean {
